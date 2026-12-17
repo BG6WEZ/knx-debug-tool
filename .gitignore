@@ -1,0 +1,29 @@
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# PyInstaller 构建与打包产物（发布 EXE 请使用 GitHub Releases）
+build/
+dist/
+
+# 运行时生成的配置备份、抓包缓存与日志
+nic_backup.json
+*.etl
+*.log
+
+# 私有/客户项目数据与本地个人备忘
+projects/
+PROJECT_MEMORY.md
+*.knxproj
+*.xlsx
+
+# IDE / 编辑器配置
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
