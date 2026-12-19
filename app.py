@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-华康洁净 · KNX IP 网关调试助手 v2.1
+华康洁净 · KNX IP 网关调试助手 v2.2
 made by 智慧信息化事业部
 """
 
@@ -23,7 +23,9 @@ from knx_discovery import (
     pktmon_capture_devices,
     suggest_same_subnet_ip,
 )
+from knx_control_panel import KnxControlPanel
 from knx_project_parser import (
+    KnxProjectPasswordError,
     export_knxproj_to_excel,
     load_gateways_from_excel,
     parse_knxproj,
@@ -46,7 +48,7 @@ from net_utils import (
     set_static_ip,
 )
 
-APP_VERSION = 'v2.1'
+APP_VERSION = 'v2.2'
 APP_TITLE = f'华康洁净 · KNX IP 网关调试助手 {APP_VERSION}'
 
 # === 品牌视觉色板（源自华康洁净 3.png 蓝绿清新洁净体系 · 轻盈协调） ===
@@ -127,7 +129,22 @@ Python、Wireshark 或 Npcap。双击启动自动请求管理员权限。
    - 红色【离线】：Ping 与 3671 均超时
 
 --------------------------------------------------------------------
-六、 ETS6 给 IP 路由器改固定 IP 标准顺序（避坑备忘）
+六、 远程控制 & 总线监听（导入任意 .knxproj 自动适配）
+--------------------------------------------------------------------
+1. 导入任意 ETS5/ETS6 .knxproj（含加密工程密码弹窗解密）后，自动生成
+   左侧楼层/区域群组树与右侧自适应控制卡片（与工程导表页共享项目）：
+   - DPT 1.001：开关按钮 + 亮灭状态灯（按执行器通道与标志位自动配对反馈）
+   - DPT 5.001：0%~100% 调光滑块（松手发送，防拖动洪泛）
+   - DPT 17.001/18.001：场景一键触发（自动处理 0~63 报文偏移）
+   - DPT 1.008/1.009：窗帘升降/开合；DPT 9.xxx：传感器只读实时回显
+2. 多网关路由：支持「自动按支线路由」「指定单一网关」「组播 Routing」
+   三种模式，每台网关仅占用 1 条长连接隧道并定时心跳保活。
+3. 工程保护：默认开启「安全模式（仅监听/读取）」，防止现场巡检误触；
+   内置 9600bps 总线发送队列限流（默认 80ms/帧，可调）。
+4. 实时总线监听台：自动反查点位名与 DPT 解码，支持底部手动发报调试。
+
+--------------------------------------------------------------------
+七、 ETS6 给 IP 路由器改固定 IP 标准顺序（避坑备忘）
 --------------------------------------------------------------------
 1. 关闭 Wi-Fi 与代理软件，仅留有线网卡直连。
 2. 在 ETS 总线接口中选本机有线网卡「IP 路由 (224.0.23.12)」（或用 KNX/USB）。
@@ -322,6 +339,7 @@ class KnxDebugApp:
             ('scan', '抓包识别 & KNX 发现'),
             ('dhcp', '本机 DHCP 服务器'),
             ('proj', '工程导表 & 批量巡检'),
+            ('ctrl', '远程控制 & 总线监听'),
         ]
         for key, label in nav_items:
             btn = NavButton(sidebar, label, command=lambda k=key: self.switch_page(k))
@@ -392,7 +410,7 @@ class KnxDebugApp:
         self.page_container = tk.Frame(right_col, bg=C_BG, padx=16, pady=12)
         self.page_container.pack(fill='both', expand=True)
 
-        for key in ('ip', 'scan', 'dhcp', 'proj'):
+        for key in ('ip', 'scan', 'dhcp', 'proj', 'ctrl'):
             f = tk.Frame(self.page_container, bg=C_BG)
             self.pages[key] = f
 
@@ -400,6 +418,7 @@ class KnxDebugApp:
         self._build_page_scan(self.pages['scan'])
         self._build_page_dhcp(self.pages['dhcp'])
         self._build_page_proj(self.pages['proj'])
+        self._build_page_ctrl(self.pages['ctrl'])
 
         # 底部轻盈浅色运行日志区
         tk.Frame(right_col, height=1, bg=C_BORDER).pack(fill='x', side='bottom')
@@ -614,6 +633,8 @@ class KnxDebugApp:
         ttk.Button(r1, text='导入 .knxproj 文件', style='Primary.TButton', command=self._on_import_knxproj).pack(side='left', padx=(0, 6))
         self.export_xlsx_btn = ttk.Button(r1, text='一键导出点表 Excel', style='Secondary.TButton', state='disabled', command=self._on_export_knxproj_excel)
         self.export_xlsx_btn.pack(side='left', padx=4)
+        self.goto_ctrl_btn = ttk.Button(r1, text='前往远程控制 →', style='Secondary.TButton', state='disabled', command=lambda: self.switch_page('ctrl'))
+        self.goto_ctrl_btn.pack(side='left', padx=4)
         ttk.Button(r1, text='从 Excel 导入网关清单', style='Secondary.TButton', command=self._on_import_gw_excel).pack(side='left', padx=4)
         ttk.Button(r1, text='手动添加 IP', style='Secondary.TButton', command=self._on_manual_add_gw).pack(side='left', padx=4)
         ttk.Button(r1, text='清空列表', style='Danger.TButton', command=self._on_clear_gw_list).pack(side='left', padx=4)
@@ -657,6 +678,17 @@ class KnxDebugApp:
         self.insp_tree.configure(yscrollcommand=yscroll.set)
         self.insp_tree.pack(side='left', fill='both', expand=True)
         yscroll.pack(side='right', fill='y')
+
+    # ================= Page 5: KNX 远程控制与总线监听 =================
+    def _build_page_ctrl(self, parent):
+        self.ctrl_panel = KnxControlPanel(
+            parent,
+            root=self.root,
+            log_cb=self.log,
+            local_ip_resolver=self._pick_local_ip_for,
+            on_import_request=self._on_import_knxproj,
+        )
+        self.ctrl_panel.pack(fill='both', expand=True)
 
     # ================= 通用辅助 =================
     def log(self, msg: str):
@@ -1047,24 +1079,51 @@ class KnxDebugApp:
         path = filedialog.askopenfilename(title='选择 ETS 工程文件 (.knxproj)', filetypes=[('KNX 工程文件', '*.knxproj'), ('所有文件', '*.*')])
         if not path:
             return
+        self._load_knxproj_path(path, password=None)
+
+    def _load_knxproj_path(self, path: str, password: Optional[str] = None):
         self.log(f'正在解析工程文件: {path} ...')
+
         def _task():
             try:
-                parsed = parse_knxproj(path)
+                parsed = parse_knxproj(path, password=password)
+
                 def _ui():
                     self.parsed_project = parsed
                     self.export_xlsx_btn.configure(state='normal')
+                    self.goto_ctrl_btn.configure(state='normal')
                     pname = parsed['project_info'].get('Name', os.path.basename(path))
+                    paired_cnt = sum(1 for cp in parsed.get('control_points', []) if cp.get('paired'))
                     self.proj_summary_var.set(
                         f"已加载项目：【{pname}】  |  IP 网关: {len(parsed['ip_routers'])} 台  |  "
-                        f"群组地址: {len(parsed['group_addresses'])} 个  |  总设备: {len(parsed['devices'])} 台"
+                        f"群组地址: {len(parsed['group_addresses'])} 个 (自动配对 {paired_cnt} 路)  |  总设备: {len(parsed['devices'])} 台"
                     )
                     self._populate_inspect_table(parsed['ip_routers'])
+                    self.ctrl_panel.load_parsed_project(parsed)
+
                 self.root.after(0, _ui)
-                self.log(f"工程解析完成：发现 {len(parsed['ip_routers'])} 台 IP 网关，{len(parsed['group_addresses'])} 个群组地址。")
+                self.log(
+                    f"工程解析完成：发现 {len(parsed['ip_routers'])} 台 IP 网关，{len(parsed['group_addresses'])} 个群组地址，"
+                    f"生成 {len(parsed.get('control_points', []))} 个控制/监控卡片（已同步至「远程控制 & 总线监听」）。"
+                )
+            except KnxProjectPasswordError as pe:
+                self.log(f'工程文件受密码保护: {pe}')
+
+                def _ask_pwd(err_msg=str(pe)):
+                    pwd = simpledialog.askstring(
+                        'ETS 工程密码',
+                        f'{err_msg}\n\n请输入 ETS 项目密码：',
+                        show='*',
+                        parent=self.root,
+                    )
+                    if pwd:
+                        self._load_knxproj_path(path, password=pwd)
+
+                self.root.after(0, _ask_pwd)
             except Exception as e:
                 self.log(f'解析 .knxproj 失败: {e}')
                 self.root.after(0, lambda err=str(e): messagebox.showerror('解析失败', err))
+
         self._run_bg(_task)
 
     def _on_export_knxproj_excel(self):
@@ -1237,6 +1296,8 @@ class KnxDebugApp:
             messagebox.showerror('导出失败', str(e))
 
     def _on_close(self):
+        if hasattr(self, 'ctrl_panel') and self.ctrl_panel:
+            self.ctrl_panel.shutdown()
         if self.dhcp_server:
             self.dhcp_server.stop()
         self.root.destroy()

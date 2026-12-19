@@ -1,7 +1,7 @@
 # KNX IP 网关调试助手 (`knx-debug-tool`)
 
-> **版本**：`v2.1` | **平台**：Windows 10 / 11 | **语言**：Python 3.10+ (`tkinter` / `ttk`)  
-> 专为智能照明与楼宇自控 **KNXnet/IP** 现场调试、弱电井配网、ETS 工程导表及全楼层网关巡检打造的轻量级桌面工具。
+> **版本**：`v2.2` | **平台**：Windows 10 / 11 | **语言**：Python 3.10+ (`tkinter` / `ttk`)  
+> 专为智能照明与楼宇自控 **KNXnet/IP** 现场调试、弱电井配网、ETS 工程导表、全楼层网关巡检及远程控制联调打造的轻量级桌面工具。
 
 ---
 
@@ -26,7 +26,8 @@
 - **彻底规避中文 Windows 网卡名乱码**：所有 `netsh` 与 PowerShell 网络操作均基于数字接口索引 `ifIndex` 执行，100% 稳定。
 - **内置双 Socket DHCP 服务器 (RFC 2131)**：同时监听 `0.0.0.0:67`（接收全网广播）并绑定指定有线网卡 IP 发送回复，确保只对直连网关生效、不污染办公 Wi-Fi。
 - **防代理 TUN 假 Ping 通**：自动检测 Clash / Mihomo / Meta / sing-box / Wintun 等代理虚拟网卡，巡检时严格校验回复源 IP + `TTL=` + `UDP 3671` KNXnet/IP 隧道握手，彻底杜绝代理劫持导致的“假在线”。
-- **通用 ETS5 / ETS6 `.knxproj` 解析**：一键解析任意未加密工程文件，自动导出带样式的 4 Sheet 规范点表 Excel，并直接加载网关清单进行多线程并发巡检。
+- **通用 ETS5 / ETS6 `.knxproj` 解析与加密工程支持**：支持未加密与密码保护工程（ETS5 ZipCrypto / ETS6 PBKDF2-AES 弹窗解密），自动导出带样式的 4 Sheet 规范点表 Excel 并联动批量巡检与远程控制。
+- **跨项目自动适配 KNX 远程控制与总线监听**：导入任意 `.knxproj` 自动生成楼层群组树，按执行器通道与 `Write` / `Read+Transmit` 标志位自动配对控制与反馈地址，支持开关 (`1.001`)、调光 (`5.001`)、场景 (`17.001/18.001`)、窗帘 (`1.008/1.009`) 与传感器 (`9.xxx`) 实时控制回显，内置 9600bps 限流队列与默认安全只读模式。
 
 ---
 
@@ -64,7 +65,16 @@
   - **橙色（仅 Ping 通 / 疑似劫持）**：Ping 通但 3671 隧道不通（常见于代理 TUN 劫持或非 KNX 设备），**不计入在线数**。
   - **红色（离线）**：Ping 与 3671 均超时。
 
-### 5. 命令行辅助工具 (`scripts/`)
+### 5. 远程控制 & 总线监听 (`Page 5`)
+- **跨项目零配置自动适配**：与 Page 4 共享导入的 `.knxproj`，自动兼容三级 (`ThreeLevel`) / 二级 (`TwoLevel`) / 自由 (`Free`) 群组格式；当 `GroupAddress` 的 DPT 留空时自动回溯执行器 `ComObject` 的 DPT 与 `ObjectSize` 推导。
+- **拓扑与标志位自动配对**：不依赖命名规则，基于同一执行器同一通道的 `Write`（控制）与 `Read+Transmit`（反馈）标志位自动合二为一显示带亮灭状态灯的卡片。
+- **按 DPT 自动渲染控件**：`1.001` 开关 + 状态灯、`5.001` 0%~100% 调光滑块（松手发报防洪泛）、`17.001/18.001` 场景一键触发（自动处理 0~63 报文偏移）、`1.008/1.009` 窗帘升降开合、`9.xxx` 传感器只读实时回显。
+- **多网关自动路由与工程边界保护**：
+  - 支持「自动按支线 Tunneling」「指定单一网关 Tunneling」「组播 Routing (`224.0.23.12`)」三模式，每台网关仅占用 1 条长连接隧道并定时 45 秒心跳保活，退出自动断开释放。
+  - 默认开启 **「安全模式 / 仅监听」** 底层拦截写操作防误触；内置 **9600bps 总线发送队列限流**（默认 `80ms/帧`，可调 `40~250ms`）。
+- **实时总线监听台 & 手动发报条**：实时抓显并按工程点表自动反查点位名称与 DPT 解码，支持未导入工程时手动输入任意 GA / DPT 直接收发调试。
+
+### 6. 命令行辅助工具 (`scripts/`)
 - [`scripts/export_knx_excel.py`](scripts/export_knx_excel.py)：无 GUI 环境下快速解析 `.knxproj` 并导出 Excel 点表。
 - [`scripts/run_dhcp_cli.py`](scripts/run_dhcp_cli.py)：无 GUI 环境下直接启动双 Socket 轻量级 DHCP 服务器。
 
@@ -74,11 +84,14 @@
 
 ```text
 knx-debug-tool/
-├── app.py                      # tkinter/ttk 桌面主程序入口与 4 大页面 UI 编排 (v2.1)
+├── app.py                      # tkinter/ttk 桌面主程序入口与 5 大页面 UI 编排 (v2.2)
 ├── net_utils.py                # Windows 网卡枚举、ifIndex 多 IP 配置、备份恢复、防火墙与严格 Ping
 ├── knx_discovery.py            # KNXnet/IP 组播搜索、3671 隧道握手测试、Windows pktmon 无依赖抓包
-├── knx_project_parser.py       # 通用 ETS5/ETS6 .knxproj 解析、4 Sheet Excel 导出与网关清单加载
+├── knx_project_parser.py       # 通用 ETS5/ETS6 .knxproj 解析（含加密解密、控制/反馈自动配对）与 Excel 导出
+├── knx_client.py               # 纯标准库 KNXnet/IP Tunneling/Routing 客户端、DPT 编解码、限流队列与安全模式
+├── knx_control_panel.py        # 页签 5：自适应远程控制面板与实时 KNX 总线报文监听台
 ├── dhcp_server.py              # 双 Socket RFC 2131 轻量级 DHCP 服务器引擎
+├── tests/                      # pytest 自动化测试套件（含本地模拟 KNXnet/IP 网关服务器）
 ├── assets/                     # 应用图标与品牌视觉资源 (app_icon.ico, logo_*.png, emblem_32.png)
 ├── scripts/
 │   ├── export_knx_excel.py     # 命令行版 .knxproj 导表工具
@@ -231,12 +244,11 @@ pyinstaller --noconfirm --clean KNX_IP_Debug_Tool.spec
 3. **巡检结果大面积显示橙色「仅Ping通 / 疑似代理劫持」？**
    - 说明本机开启了代理软件的 TUN / 虚拟网卡模式，ICMP 被本地虚拟网卡代答。请关闭代理软件 TUN 模式后重新巡检，或勾选「绑定当前网卡源IP发包」。
 4. **导入 `.knxproj` 时提示“设置了 ETS 密码保护”？**
-   - 当前版本仅支持解析未加密的 `.knxproj` 文件。请在 ETS5 / ETS6 中移除项目密码后重新导出无密码版本。
+   - 软件会自动弹出密码输入框，输入 ETS 项目密码即可解密加载（支持 ETS5 ZipCrypto 与 ETS6 PBKDF2-AES）。
 
 ---
 
 ## 后续演进方向
 
-- **`.knxproj` 驱动的远程测试控制面板**：基于已解析的 `GroupRange` 树、DPT 类型、执行器通道通信对象标志位（`Write` 控制与 `Read+Transmit` 反馈自动配对）以及各支线 IP 路由器映射，实现按楼层/区域自动生成的开关、调光、场景一键联调测试。
-- **KNXnet/IP 总线报文监听 (Bus Monitor)**：实时抓显群组地址读写报文，辅助现场核对回路接线与反馈绑定。
-- **KNX IP Secure 与加密工程支持**：支持输入项目密码解析受保护的 `.knxproj` 及导入 `.knxkeys` 密钥环。
+- **KNX IP Secure (`.knxkeys`) 完整支持**：针对现场启用了 KNX IP Secure 加密隧道/路由的网关，支持导入 `.knxkeys` 密钥环文件进行加密通信。
+- **场景与回路状态快照对比**：支持保存与导出各楼层实时开关/亮度状态快照用于验收留档。
